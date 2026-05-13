@@ -6,13 +6,12 @@
 use super::diff_format::make_unified_diff;
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
-    lsp_diagnostics_for_paths, optional_str, required_str,
+    lsp_diagnostics_for_paths, optional_str, optional_u64, required_str,
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 // === ReadFileTool ===
 
@@ -26,7 +25,7 @@ impl ToolSpec for ReadFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a file from the workspace. Plain text is returned as-is; PDFs are auto-extracted via `pdftotext` (poppler) when available."
+        "Read a file from the workspace. Plain text is returned as-is; PDFs are auto-extracted in pure Rust (no system dependency). Large text files are chunked with start_line/max_lines."
     }
 
     fn input_schema(&self) -> Value {
@@ -40,6 +39,14 @@ impl ToolSpec for ReadFileTool {
                 "pages": {
                     "type": "string",
                     "description": "PDF only: page range to extract, e.g. \"1-5\" or \"10\". Ignored for non-PDF files."
+                },
+                "start_line": {
+                    "type": "integer",
+                    "description": "1-indexed line to start reading from (default 1). Ignored for PDFs and small files."
+                },
+                "max_lines": {
+                    "type": "integer",
+                    "description": "Max lines to return (default 200, hard cap 500). Ignored for PDFs and small files."
                 }
             },
             "required": ["path"]
@@ -67,7 +74,56 @@ impl ToolSpec for ReadFileTool {
             ToolError::execution_failed(format!("Failed to read {}: {}", file_path.display(), e))
         })?;
 
-        Ok(ToolResult::success(contents))
+        // Parse chunking parameters (text files only; PDFs handled above).
+        let start_line = optional_u64(&input, "start_line", 1).max(1) as usize;
+        let max_lines = optional_u64(&input, "max_lines", 200).min(500).max(1) as usize;
+
+        let total_lines = contents.lines().count();
+        let file_size = contents.len();
+
+        // Small files (≤ 200 lines AND ≤ 16 KB): return unchanged.
+        if total_lines <= 200 && file_size <= 16 * 1024 {
+            return Ok(ToolResult::success(contents));
+        }
+
+        // Large file: apply chunked reading with line-numbered XML output.
+        let lines: Vec<&str> = contents.lines().collect();
+        let total = lines.len();
+
+        if start_line > total {
+            return Err(ToolError::invalid_input(format!(
+                "start_line {start_line} exceeds file length ({total} lines)"
+            )));
+        }
+
+        let start_idx = start_line - 1; // convert to 0-indexed
+        let end_idx = (start_idx + max_lines).min(total);
+        let shown_lines = end_idx - start_idx;
+        let truncated = end_idx < total;
+        let next_start_line = start_line + shown_lines;
+
+        let path_display = file_path.display();
+
+        let mut output = format!(
+            "<file path=\"{}\" shown_lines=\"{}\" start_line=\"{}\" next_start_line=\"{}\" truncated=\"{}\">\n",
+            path_display, shown_lines, start_line, next_start_line, truncated
+        );
+
+        for (i, line) in lines[start_idx..end_idx].iter().enumerate() {
+            let line_num = start_line + i;
+            output.push_str(&format!("  {}: {}\n", line_num, line));
+        }
+
+        output.push_str("</file>");
+
+        if truncated {
+            output.push_str(&format!(
+                "\n[TRUNCATED — read_file start_line={} to continue]",
+                next_start_line
+            ));
+        }
+
+        Ok(ToolResult::success(output))
     }
 }
 
@@ -117,66 +173,30 @@ fn parse_pages_arg(spec: &str) -> Option<(u32, u32)> {
 }
 
 fn read_pdf(path: &Path, pages: Option<&str>) -> Result<ToolResult, ToolError> {
-    // Try pdftotext (from the poppler suite). Other extractors (mutool,
-    // pdfminer) could be added later behind the same dispatch.
-    let mut cmd = Command::new("pdftotext");
-    cmd.arg("-layout");
-
     if let Some(spec) = pages {
-        match parse_pages_arg(spec) {
-            Some((start, end)) => {
-                cmd.arg("-f").arg(start.to_string());
-                cmd.arg("-l").arg(end.to_string());
-            }
-            None => {
-                return Err(ToolError::invalid_input(format!(
-                    "invalid `pages` value `{spec}` (expected `N` or `N-M`, e.g. `1-5`)"
-                )));
-            }
-        }
-    }
-
-    cmd.arg(path).arg("-"); // output to stdout
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Structured "binary unavailable" — caller knows what to suggest.
-            return ToolResult::json(&json!({
-                "type": "binary_unavailable",
-                "path": path.display().to_string(),
-                "kind": "pdf",
-                "reason": "pdftotext not installed",
-                "hint": "install poppler (macOS: `brew install poppler`; Debian/Ubuntu: `apt install poppler-utils`)"
-            }))
-            .map_err(|e| {
-                ToolError::execution_failed(format!("failed to serialize response: {e}"))
-            });
-        }
-        Err(e) => {
-            return Err(ToolError::execution_failed(format!(
-                "failed to launch pdftotext: {e}"
+        let (start, end) = parse_pages_arg(spec).ok_or_else(|| {
+            ToolError::invalid_input(format!(
+                "invalid `pages` value `{spec}` (expected `N` or `N-M`, e.g. `1-5`)"
+            ))
+        })?;
+        let all_pages = pdf_extract::extract_text_by_pages(path)
+            .map_err(|e| ToolError::execution_failed(format!("PDF extract failed: {e}")))?;
+        let total = all_pages.len();
+        if start as usize > total || end as usize > total {
+            return Err(ToolError::invalid_input(format!(
+                "page range {start}-{end} out of bounds (PDF has {total} pages)"
             )));
         }
-    };
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| ToolError::execution_failed(format!("pdftotext failed to complete: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(ToolError::execution_failed(format!(
-            "pdftotext failed (exit {:?}): {stderr}",
-            output.status.code()
-        )));
+        let selected: Vec<&str> = all_pages[(start as usize - 1)..(end as usize)]
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        Ok(ToolResult::success(selected.join("\n\n")))
+    } else {
+        let text = pdf_extract::extract_text(path)
+            .map_err(|e| ToolError::execution_failed(format!("PDF extract failed: {e}")))?;
+        Ok(ToolResult::success(text))
     }
-
-    let text = String::from_utf8_lossy(&output.stdout).to_string();
-    Ok(ToolResult::success(text))
 }
 
 // === WriteFileTool ===
@@ -525,31 +545,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_file_returns_binary_unavailable_when_pdftotext_missing() {
-        // We can't reliably remove pdftotext from $PATH in a test, but if
-        // it's missing on the runner this test exercises that branch. If
-        // it's installed, the test exits early — covered by the parse_pages
-        // and is_pdf tests above.
-        if Command::new("pdftotext")
-            .arg("-v")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
-        {
-            return;
-        }
+    async fn read_file_pdf_invalid_returns_error() {
+        // A file with .pdf extension but invalid content should produce a
+        // descriptive error from the pure-Rust pdf-extract crate (not a
+        // binary_unavailable sentinel, since no system dependency is needed).
         let tmp = tempdir().expect("tempdir");
-        let path = tmp.path().join("doc.pdf");
-        fs::write(&path, b"%PDF-1.7\n%%EOF").unwrap();
+        let path = tmp.path().join("garbage.pdf");
+        fs::write(&path, b"not a valid pdf").unwrap();
         let ctx = ToolContext::new(tmp.path().to_path_buf());
         let result = ReadFileTool
-            .execute(json!({"path": "doc.pdf"}), &ctx)
-            .await
-            .expect("structured response, not error");
-        assert!(result.success);
-        assert!(result.content.contains("binary_unavailable"));
-        assert!(result.content.contains("pdftotext"));
+            .execute(json!({"path": "garbage.pdf"}), &ctx)
+            .await;
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("PDF extract failed"), "unexpected error: {err}");
     }
 
     #[tokio::test]

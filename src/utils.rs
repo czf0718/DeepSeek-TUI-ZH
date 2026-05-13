@@ -4,6 +4,35 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Check whether a symlink is safe to follow — i.e. its resolved target
+/// lies within the workspace root.  `symlink_path` is the path of the
+/// symlink itself (not its target); `workspace_root` must be canonical.
+///
+/// Returns `false` when the path is not a symlink, the target does not
+/// exist, or the canonical target is outside `workspace_root`.
+#[must_use]
+#[allow(dead_code)]
+pub fn is_symlink_safe(symlink_path: &Path, workspace_root: &Path) -> bool {
+    if !symlink_path.is_symlink() {
+        return false;
+    }
+    let target = match std::fs::read_link(symlink_path) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    // Resolve relative to the symlink's *parent* directory.
+    let parent = match symlink_path.parent() {
+        Some(p) => p,
+        None => return false,
+    };
+    let resolved = parent.join(&target);
+    let canonical = match resolved.canonicalize() {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    canonical.starts_with(workspace_root)
+}
+
 use crate::models::{ContentBlock, Message};
 use anyhow::{Context, Result};
 use ignore::WalkBuilder;
@@ -51,7 +80,7 @@ pub fn summarize_project(root: &Path) -> String {
     let mut key_files = Vec::new();
 
     let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).follow_links(true).max_depth(Some(2));
+    builder.hidden(false).follow_links(false).max_depth(Some(2));
     let walker = builder.build();
 
     for entry in walker {
@@ -113,7 +142,7 @@ pub fn project_tree(root: &Path, max_depth: usize) -> String {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
-        .follow_links(true)
+        .follow_links(false)
         .max_depth(Some(max_depth + 1));
 
     for entry in builder.build().flatten() {

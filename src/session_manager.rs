@@ -554,13 +554,17 @@ pub fn create_saved_session_with_mode(
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
 
-    // Generate title from first user message
+    // Generate title from first user message.
+    // Skip internal <turn_meta> blocks that the engine prepends ahead of the
+    // real user text so the session picker doesn't render metadata as a title.
     let title = messages
         .iter()
         .find(|m| m.role == "user")
         .and_then(|m| {
             m.content.iter().find_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(truncate_title(text, 50)),
+                ContentBlock::Text { text, .. } if !text.starts_with("<turn_meta>") => {
+                    Some(truncate_title(text, 50))
+                }
                 _ => None,
             })
         })

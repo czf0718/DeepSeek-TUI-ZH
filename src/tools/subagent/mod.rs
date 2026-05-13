@@ -1684,6 +1684,13 @@ impl ToolSpec for AgentSpawnTool {
         // Validate cwd if supplied: must canonicalize inside the parent
         // workspace. Catches accidents like `cwd: "/etc"`.
         let validated_cwd = if let Some(requested_cwd) = spawn_request.cwd.as_ref() {
+            // Reject paths with .. components before any resolution (P0-3)
+            if requested_cwd.components().any(|c| c == std::path::Component::ParentDir) {
+                return Err(ToolError::invalid_input(format!(
+                    "cwd traversal rejected: {}",
+                    requested_cwd.display()
+                )));
+            }
             let parent_workspace = &self.runtime.context.workspace;
             let resolved = if requested_cwd.is_absolute() {
                 requested_cwd.clone()
@@ -1732,7 +1739,15 @@ impl ToolSpec for AgentSpawnTool {
         // so the child's prefix is byte-stable for DeepSeek prefix caching.
         let (effective_prompt, resident_conflict) =
             if let Some(ref file_path) = spawn_request.resident_file {
-                let abs_path = if std::path::Path::new(file_path).is_absolute() {
+                // Reject paths with .. components before any resolution (P0-3)
+                let file_path_parsed = std::path::Path::new(file_path);
+                if file_path_parsed.components().any(|c| c == std::path::Component::ParentDir) {
+                    return Err(ToolError::invalid_input(format!(
+                        "resident_file traversal rejected: {}",
+                        file_path
+                    )));
+                }
+                let abs_path = if file_path_parsed.is_absolute() {
                     std::path::PathBuf::from(file_path)
                 } else {
                     self.runtime.context.workspace.join(file_path)

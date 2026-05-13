@@ -504,6 +504,9 @@ pub struct ApprovalView {
     pending_confirm: Option<ApprovalOption>,
     timeout: Option<Duration>,
     requested_at: Instant,
+    /// When `true`, the approval modal is collapsed to a one-line bottom
+    /// banner instead of the full takeover card. Toggled with Tab.
+    collapsed: bool,
 }
 
 impl ApprovalView {
@@ -520,6 +523,7 @@ impl ApprovalView {
             pending_confirm: None,
             timeout: None,
             requested_at: Instant::now(),
+            collapsed: false,
         }
     }
 
@@ -612,6 +616,88 @@ impl ApprovalView {
             None => false,
         }
     }
+
+    /// Render the collapsed one-line bottom banner.
+    fn render_collapsed(&self, area: ratatui::layout::Rect, buf: &mut ratatui::buffer::Buffer) {
+        use ratatui::{
+            style::{Color, Style},
+            text::{Line, Span},
+            widgets::{Clear, Paragraph, Widget},
+        };
+
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+
+        // One-line banner at the bottom of the area.
+        let banner_height: u16 = 1;
+        let banner_area = ratatui::layout::Rect {
+            x: area.x,
+            y: area.y.saturating_add(area.height).saturating_sub(banner_height),
+            width: area.width,
+            height: banner_height,
+        };
+
+        Clear.render(banner_area, buf);
+
+        let tool_name = &self.request.tool_name;
+
+        // Keys that match the current selection get highlighted.
+        let selected = self.selected;
+        let (y_style, n_style, a_style) = if selected == 0 {
+            // ApproveOnce selected
+            (
+                Style::default().fg(Color::Black).bg(crate::palette::DEEPSEEK_SKY),
+                Style::default().fg(crate::palette::TEXT_MUTED),
+                Style::default().fg(crate::palette::TEXT_MUTED),
+            )
+        } else if selected == 1 {
+            // ApproveAlways selected
+            (
+                Style::default().fg(crate::palette::TEXT_MUTED),
+                Style::default().fg(crate::palette::TEXT_MUTED),
+                Style::default().fg(Color::Black).bg(crate::palette::DEEPSEEK_SKY),
+            )
+        } else if selected == 2 {
+            // Deny selected
+            (
+                Style::default().fg(crate::palette::TEXT_MUTED),
+                Style::default().fg(Color::Black).bg(crate::palette::DEEPSEEK_RED),
+                Style::default().fg(crate::palette::TEXT_MUTED),
+            )
+        } else {
+            // Abort or other selected
+            (
+                Style::default().fg(crate::palette::TEXT_MUTED),
+                Style::default().fg(crate::palette::TEXT_MUTED),
+                Style::default().fg(crate::palette::TEXT_MUTED),
+            )
+        };
+
+        let spans = vec![
+            Span::styled(
+                "[Tab expand] ",
+                Style::default().fg(crate::palette::TEXT_HINT),
+            ),
+            Span::styled(
+                format!("Approve tool '{tool_name}'? "),
+                Style::default().fg(crate::palette::TEXT_BODY),
+            ),
+            Span::styled("[Y]es ", y_style),
+            Span::styled("[N]o ", n_style),
+            Span::styled("[A]llow all", a_style),
+            Span::styled(
+                " — Tab to expand",
+                Style::default().fg(crate::palette::TEXT_HINT),
+            ),
+        ];
+
+        let line = Line::from(spans);
+        let paragraph = Paragraph::new(line)
+            .style(Style::default().bg(crate::palette::DEEPSEEK_INK));
+
+        paragraph.render(banner_area, buf);
+    }
 }
 
 impl ModalView for ApprovalView {
@@ -650,6 +736,10 @@ impl ModalView for ApprovalView {
                 self.emit_params_pager()
             }
             KeyCode::Esc => self.emit_decision(ReviewDecision::Abort, false),
+            KeyCode::Tab => {
+                self.collapsed = !self.collapsed;
+                ViewAction::None
+            }
             _ => {
                 // Any unrecognised key cancels a staged confirmation —
                 // the user is no longer aiming at "approve".
@@ -660,8 +750,12 @@ impl ModalView for ApprovalView {
     }
 
     fn render(&self, area: ratatui::layout::Rect, buf: &mut ratatui::buffer::Buffer) {
-        let approval_widget = ApprovalWidget::new(&self.request, self);
-        approval_widget.render(area, buf);
+        if self.collapsed {
+            self.render_collapsed(area, buf);
+        } else {
+            let approval_widget = ApprovalWidget::new(&self.request, self);
+            approval_widget.render(area, buf);
+        }
     }
 
     fn tick(&mut self) -> ViewAction {

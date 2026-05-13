@@ -461,20 +461,30 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<(
             && !rest.starts_with("**")
             && let Some(end) = rest[1..].find('*')
         {
-            let inner = &rest[1..1 + end];
-            out.push((inner.to_string(), italic_style));
-            rest = &rest[1 + end + 1..];
-            continue;
+            // CommonMark boundary check: a closing * immediately followed by
+            // alphanumeric or _ is not a valid right-flanking delimiter.
+            let next = rest[1 + end + 1..].chars().next();
+            if !matches!(next, Some(c) if c.is_alphanumeric() || c == '_') {
+                let inner = &rest[1..1 + end];
+                out.push((inner.to_string(), italic_style));
+                rest = &rest[1 + end + 1..];
+                continue;
+            }
         }
         // _italic_
         if rest.starts_with('_')
             && !rest.starts_with("__")
             && let Some(end) = rest[1..].find('_')
         {
-            let inner = &rest[1..1 + end];
-            out.push((inner.to_string(), italic_style));
-            rest = &rest[1 + end + 1..];
-            continue;
+            // CommonMark boundary check: a closing _ immediately followed by
+            // alphanumeric or _ is not a valid right-flanking delimiter.
+            let next = rest[1 + end + 1..].chars().next();
+            if !matches!(next, Some(c) if c.is_alphanumeric() || c == '_') {
+                let inner = &rest[1..1 + end];
+                out.push((inner.to_string(), italic_style));
+                rest = &rest[1 + end + 1..];
+                continue;
+            }
         }
         // `inline code`
         if let Some(end) = rest.strip_prefix('`').and_then(|s| s.find('`')) {

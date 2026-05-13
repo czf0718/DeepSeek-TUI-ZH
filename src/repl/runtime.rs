@@ -192,9 +192,18 @@ impl PythonRuntime {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        if let Some(path) = context_path {
-            cmd.env("RLM_CONTEXT_FILE", path);
-        }
+        // Sanitize child environment for Python REPL: drop parent secrets
+        // but preserve PATH/HOME/TERM so Python can find modules.
+        let overrides: Vec<(&str, &str)> = if let Some(path) = context_path {
+            // RLM_CONTEXT_FILE must survive sanitization; pass as override.
+            vec![("RLM_CONTEXT_FILE", path.to_str().unwrap_or(""))]
+        } else {
+            vec![]
+        };
+        crate::child_env::apply_to_tokio_command(
+            &mut cmd,
+            overrides.iter().map(|(k, v)| (*k, *v)),
+        );
 
         let mut child = cmd
             .spawn()

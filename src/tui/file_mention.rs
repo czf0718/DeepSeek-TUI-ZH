@@ -769,7 +769,30 @@ fn read_text_prefix(path: &Path) -> std::io::Result<(String, bool)> {
         ));
     }
     let text = if truncated {
-        String::from_utf8_lossy(&buffer).to_string()
+        // Round down to the last valid codepoint boundary when the cut
+        // point lands mid-codepoint (common with CJK/emoji content).
+        // `str::from_utf8(...).error_len()` returns `Some(n)` when the tail
+        // is an incomplete multi-byte sequence; we use that to adjust the
+        // buffer before decoding so `from_utf8_lossy` never emits a leading
+        // U+FFFD at the cut point.
+        match std::str::from_utf8(&buffer) {
+            Ok(valid) => valid.to_string(),
+            Err(e) => {
+                if let Some(incomplete_len) = e.error_len()
+                    && e.valid_up_to() + incomplete_len == buffer.len()
+                {
+                    // Incomplete tail — round down to last complete codepoint.
+                    buffer.truncate(e.valid_up_to());
+                    String::from_utf8_lossy(&buffer).to_string()
+                } else {
+                    // Genuinely invalid UTF-8 mid-buffer, not a cut-point artifact.
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "file is not UTF-8",
+                    ));
+                }
+            }
+        }
     } else {
         std::str::from_utf8(&buffer)
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8"))?

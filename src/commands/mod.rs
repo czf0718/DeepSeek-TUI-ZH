@@ -5,8 +5,10 @@
 
 mod anchor;
 mod attachment;
+mod change;
 mod config;
 mod core;
+mod feedback;
 mod cycle;
 mod debug;
 mod goal;
@@ -26,6 +28,7 @@ mod session;
 pub mod share;
 mod skills;
 mod stash;
+mod status;
 mod task;
 mod user_commands;
 
@@ -158,6 +161,18 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &["quit", "q"],
         usage: "/exit",
         description_id: MessageId::CmdExitDescription,
+    },
+    CommandInfo {
+        name: "change",
+        aliases: &[],
+        usage: "/change",
+        description_id: MessageId::CmdChangeDescription,
+    },
+    CommandInfo {
+        name: "feedback",
+        aliases: &[],
+        usage: "/feedback [bug|feature|security]",
+        description_id: MessageId::CmdFeedbackDescription,
     },
     CommandInfo {
         name: "model",
@@ -428,9 +443,15 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "statusline",
-        aliases: &["status"],
+        aliases: &[],
         usage: "/statusline",
         description_id: MessageId::CmdStatuslineDescription,
+    },
+    CommandInfo {
+        name: "status",
+        aliases: &[],
+        usage: "/status",
+        description_id: MessageId::CmdStatusDescription,
     },
     // Skills commands
     CommandInfo {
@@ -506,6 +527,8 @@ pub fn execute(cmd: &str, app: &mut App) -> CommandResult {
         "help" | "?" => core::help(app, arg),
         "clear" => core::clear(app),
         "exit" | "quit" | "q" => core::exit(),
+        "change" => change::change(app),
+        "feedback" => feedback::feedback(app, arg),
         "model" => core::model(app, arg),
         "models" => core::models(app),
         "provider" => provider::provider(app, arg),
@@ -537,7 +560,8 @@ pub fn execute(cmd: &str, app: &mut App) -> CommandResult {
         // Config commands
         "config" => config::config_command(app, arg),
         "settings" => config::show_settings(app),
-        "statusline" | "status" => config::status_line(app),
+        "statusline" => config::status_line(app),
+        "status" => status::status(app),
         "yolo" => config::yolo(app),
         "agent" => config::agent_mode(app),
         "plan" => config::plan_mode(app),

@@ -303,7 +303,22 @@ impl ToolContext {
     /// # Ok::<(), crate::tools::spec::ToolError>(())
     /// ```
     pub fn resolve_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
-        let candidate = if std::path::Path::new(raw).is_absolute() {
+        // Reject empty paths
+        if raw.trim().is_empty() {
+            return Err(ToolError::invalid_input("path must not be empty"));
+        }
+
+        let raw_path = std::path::Path::new(raw);
+
+        // Reject paths with .. components before any resolution
+        if raw_path.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err(ToolError::invalid_input(format!(
+                "path traversal rejected: {}",
+                raw
+            )));
+        }
+
+        let candidate = if raw_path.is_absolute() {
             PathBuf::from(raw)
         } else {
             self.workspace.join(raw)
@@ -687,8 +702,9 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path().to_path_buf());
 
+        // Paths with .. components are now rejected upfront (P0-3 traversal protection)
         let result = ctx.resolve_path("new/../safe.txt");
-        assert!(result.is_ok());
+        assert!(result.is_err());
     }
 
     #[test]

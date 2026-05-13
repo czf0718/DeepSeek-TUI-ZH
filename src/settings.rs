@@ -309,6 +309,10 @@ impl Settings {
             self.low_motion = true;
             self.fancy_animations = false;
         }
+        if is_high_latency_terminal() {
+            self.low_motion = true;
+            self.fancy_animations = false;
+        }
     }
 
     /// Save settings to disk
@@ -684,6 +688,41 @@ fn env_truthy(name: &str) -> bool {
     }
 }
 
+/// Detect high-latency terminal environments where 120 FPS cursor
+/// repositioning races the network round-trip and causes visible
+/// flicker. When detected, callers should enable `low_motion` and
+/// disable `fancy_animations`.
+///
+/// Detection signals (any of):
+/// - `SSH_CLIENT` or `SSH_TTY` set → SSH session
+/// - `TERM_PROGRAM=Termius` → Termius desktop client
+/// - `TERM_PROGRAM=ptyxis` (case-insensitive) or `PTYXIS_VERSION`
+///   set → Ptyxis terminal
+fn is_high_latency_terminal() -> bool {
+    // SSH sessions: sshd sets SSH_CLIENT on every connection;
+    // SSH_TTY is the allocated pty device.
+    if std::env::var("SSH_CLIENT").is_ok() || std::env::var("SSH_TTY").is_ok() {
+        return true;
+    }
+
+    // TERM_PROGRAM is set by several terminal emulators to identify
+    // themselves. Termius and Ptyxis have high-latency rendering
+    // paths that flicker at the default 120 FPS.
+    if let Ok(term_program) = std::env::var("TERM_PROGRAM") {
+        let term_program = term_program.trim().to_ascii_lowercase();
+        if term_program == "termius" || term_program == "ptyxis" {
+            return true;
+        }
+    }
+
+    // Ptyxis also sets PTYXIS_VERSION at startup.
+    if std::env::var("PTYXIS_VERSION").is_ok() {
+        return true;
+    }
+
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,6 +918,128 @@ mod tests {
         // SAFETY: cleanup under the guard.
         unsafe {
             std::env::remove_var("NO_ANIMATIONS");
+        }
+    }
+
+    // ────────────────────────────────────────────────────────────────────────
+    // High-latency terminal detection tests
+    // ────────────────────────────────────────────────────────────────────────
+
+    /// Serialise tests that mutate terminal-detection env vars so the
+    /// parallel test runner doesn't observe interleaved overrides.
+    fn high_latency_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GUARD.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn high_latency_default_returns_false() {
+        let _g = high_latency_test_guard();
+        // Without any of the triggering env vars, detection should be false.
+        assert!(!is_high_latency_terminal());
+    }
+
+    #[test]
+    fn ssh_client_detected() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("SSH_CLIENT", "192.168.1.1 12345 22");
+        }
+        assert!(is_high_latency_terminal(), "SSH_CLIENT set → detected");
+        unsafe {
+            std::env::remove_var("SSH_CLIENT");
+        }
+    }
+
+    #[test]
+    fn ssh_tty_detected() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("SSH_TTY", "/dev/pts/3");
+        }
+        assert!(is_high_latency_terminal(), "SSH_TTY set → detected");
+        unsafe {
+            std::env::remove_var("SSH_TTY");
+        }
+    }
+
+    #[test]
+    fn termius_detected() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("TERM_PROGRAM", "Termius");
+        }
+        assert!(is_high_latency_terminal(), "TERM_PROGRAM=Termius → detected");
+        unsafe {
+            std::env::remove_var("TERM_PROGRAM");
+        }
+    }
+
+    #[test]
+    fn ptyxis_detected_via_term_program() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("TERM_PROGRAM", "ptyxis");
+        }
+        assert!(is_high_latency_terminal(), "TERM_PROGRAM=ptyxis → detected");
+        unsafe {
+            std::env::remove_var("TERM_PROGRAM");
+        }
+    }
+
+    #[test]
+    fn ptyxis_detected_via_version_var() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("PTYXIS_VERSION", "47.0");
+        }
+        assert!(is_high_latency_terminal(), "PTYXIS_VERSION set → detected");
+        unsafe {
+            std::env::remove_var("PTYXIS_VERSION");
+        }
+    }
+
+    #[test]
+    fn ptyxis_case_insensitive() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("TERM_PROGRAM", "Ptyxis");
+        }
+        assert!(is_high_latency_terminal(), "TERM_PROGRAM=Ptyxis (mixed case) → detected");
+        unsafe {
+            std::env::remove_var("TERM_PROGRAM");
+        }
+    }
+
+    #[test]
+    fn unknown_term_program_not_detected() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("TERM_PROGRAM", "iTerm.app");
+        }
+        assert!(!is_high_latency_terminal(), "iTerm.app → not high-latency");
+        unsafe {
+            std::env::remove_var("TERM_PROGRAM");
+        }
+    }
+
+    #[test]
+    fn high_latency_terminal_forces_low_motion_and_disables_fancy() {
+        let _g = high_latency_test_guard();
+        unsafe {
+            std::env::set_var("SSH_CLIENT", "10.0.0.1 2222 22");
+        }
+        // User opted into fancy animations on disk.
+        let mut settings = Settings {
+            low_motion: false,
+            fancy_animations: true,
+            ..Settings::default()
+        };
+        settings.apply_env_overrides();
+        assert!(settings.low_motion, "SSH → low_motion forced on");
+        assert!(!settings.fancy_animations, "SSH → fancy_animations forced off");
+        unsafe {
+            std::env::remove_var("SSH_CLIENT");
         }
     }
 

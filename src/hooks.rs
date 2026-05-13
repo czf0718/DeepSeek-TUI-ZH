@@ -437,12 +437,14 @@ impl HookExecutor {
         {
             let mut cmd = Command::new("cmd");
             cmd.arg("/C").arg(command);
+            crate::child_env::apply_to_command(&mut cmd, std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>());
             cmd
         }
         #[cfg(not(windows))]
         {
             let mut cmd = Command::new("sh");
             cmd.arg("-c").arg(command);
+            crate::child_env::apply_to_command(&mut cmd, std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>());
             cmd
         }
     }

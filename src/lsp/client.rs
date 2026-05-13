@@ -103,6 +103,7 @@ impl StdioLspTransport {
         let mut cmd = Command::new(command);
         cmd.args(args);
         cmd.stdin(Stdio::piped());
+        crate::child_env::apply_to_tokio_command(&mut cmd, std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         cmd.kill_on_drop(true);

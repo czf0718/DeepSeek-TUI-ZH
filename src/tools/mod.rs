@@ -12,10 +12,15 @@ pub mod finance;
 
 pub mod fetch_url;
 pub mod fim;
+pub mod image_analyze;
+pub mod image_ocr;
 pub mod git;
 pub mod git_history;
 pub mod github;
+pub mod js_execution;
 pub mod large_output_router;
+pub mod notify;
+pub mod pandoc_convert;
 pub mod parallel;
 pub mod plan;
 pub mod project;

@@ -16,6 +16,7 @@ mod acp_server;
 mod audit;
 mod auto_reasoning;
 mod automation_manager;
+mod child_env;
 mod client;
 mod command_safety;
 mod commands;
@@ -28,6 +29,7 @@ mod core;
 mod cost_status;
 mod cycle_manager;
 mod deepseek_theme;
+mod dependencies;
 mod error_taxonomy;
 mod eval;
 mod execpolicy;
@@ -919,6 +921,7 @@ fn mcp_template_json() -> Result<String> {
             required: false,
             enabled_tools: Vec::new(),
             disabled_tools: Vec::new(),
+            headers: std::collections::HashMap::new(),
         },
     );
     serde_json::to_string_pretty(&cfg)
@@ -1343,6 +1346,10 @@ fn run_setup_status(config: &Config, workspace: &Path) -> Result<()> {
                     "OPENAI_API_KEY",
                     "deepseek auth set --provider openai --api-key \"...\"",
                 ),
+                crate::config::ApiProvider::Atlascloud => (
+                    "ATLASCLOUD_API_KEY",
+                    "deepseek auth set --provider atlascloud --api-key \"...\"",
+                ),
                 crate::config::ApiProvider::Openrouter => (
                     "OPENROUTER_API_KEY",
                     "deepseek auth set --provider openrouter --api-key \"...\"",
@@ -1376,6 +1383,7 @@ fn run_setup_status(config: &Config, workspace: &Path) -> Result<()> {
                 match config.api_provider() {
                     crate::config::ApiProvider::NvidiaNim => "nvidia_nim",
                     crate::config::ApiProvider::Openai => "openai",
+                    crate::config::ApiProvider::Atlascloud => "atlascloud",
                     crate::config::ApiProvider::Openrouter => "openrouter",
                     crate::config::ApiProvider::Novita => "novita",
                     crate::config::ApiProvider::Fireworks => "fireworks",
@@ -2004,6 +2012,67 @@ async fn run_doctor(config: &Config, workspace: &Path, config_path_override: Opt
         println!("    Run `deepseek setup --tools` to scaffold a starter dir.");
     }
 
+    // Tool dependencies
+    println!();
+    println!("{}", "Tool Dependencies:".bold());
+    let deps = crate::dependencies::probe_all();
+    for dep in &deps {
+        if dep.found {
+            let path_display = dep
+                .path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            println!(
+                "  {} {} — {}",
+                "✓".truecolor(aqua_r, aqua_g, aqua_b),
+                dep.label,
+                path_display,
+            );
+        } else {
+            println!(
+                "  {} {} — not found",
+                "✗".red(),
+                dep.label,
+            );
+            for line in dep.install_hint.lines() {
+                println!("    {}", line.dimmed());
+            }
+        }
+    }
+
+    // Terminal Quirks — surface env-driven auto-overrides so users can see
+    // why low_motion / fancy_animations / synchronized_output might differ
+    // from their config file.
+    println!();
+    println!("{}", "Terminal Quirks:".bold());
+    let mut quirks: Vec<&str> = Vec::new();
+    if std::env::var_os("SSH_CLIENT").is_some() || std::env::var_os("SSH_TTY").is_some() {
+        quirks.push("SSH session → low_motion forced on");
+    }
+    if let Ok(term_program) = std::env::var("TERM_PROGRAM") {
+        let tp = term_program.to_ascii_lowercase();
+        if tp == "vscode" {
+            quirks.push("VS Code integrated terminal → low_motion forced on");
+        } else if tp == "ghostty" {
+            quirks.push("Ghostty detected → low_motion capped");
+        } else if tp == "termius" {
+            quirks.push("Termius detected → low_motion forced on");
+        } else if tp == "ptyxis" || std::env::var_os("PTYXIS_VERSION").is_some() {
+            quirks.push("Ptyxis detected → synchronized_output disabled");
+        }
+    }
+    if std::env::var_os("NO_ANIMATIONS").is_some() {
+        quirks.push("NO_ANIMATIONS set → fancy_animations forced off");
+    }
+    if quirks.is_empty() {
+        println!("  {} No terminal quirks detected", "·".dimmed());
+    } else {
+        for q in &quirks {
+            println!("  {} {}", "⚡".truecolor(aqua_r, aqua_g, aqua_b), q.dimmed());
+        }
+    }
+
     // Plugins directory
     println!();
     println!("{}", "Plugins:".bold());
@@ -2231,6 +2300,18 @@ fn run_doctor_json(
     let api_target = doctor_api_target(config);
     let strict_tool_mode = doctor_strict_tool_mode_status(config);
 
+    let deps_json: Vec<serde_json::Value> = crate::dependencies::probe_all()
+        .iter()
+        .map(|d| {
+            json!({
+                "label": d.label,
+                "found": d.found,
+                "path": d.path.as_ref().map(|p| p.display().to_string()),
+                "install_hint": if d.found { serde_json::Value::Null } else { json!(d.install_hint) },
+            })
+        })
+        .collect();
+
     let report = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "config_path": config_path.display().to_string(),
@@ -2289,6 +2370,7 @@ fn run_doctor_json(
             "present": plugins_dir.exists(),
             "count": if plugins_dir.exists() { count_dir_entries(&plugins_dir) } else { 0 },
         },
+        "dependencies": deps_json,
         "storage": {
             "spillover": {
                 "path": crate::tools::truncate::spillover_root()
@@ -3308,6 +3390,7 @@ async fn run_mcp_command(config: &Config, command: McpCommand) -> Result<()> {
                     required: false,
                     enabled_tools: Vec::new(),
                     disabled_tools: Vec::new(),
+                    headers: std::collections::HashMap::new(),
                 },
             );
             save_mcp_config(&config_path, &cfg)?;
@@ -3393,6 +3476,7 @@ async fn run_mcp_command(config: &Config, command: McpCommand) -> Result<()> {
                     required: false,
                     enabled_tools: Vec::new(),
                     disabled_tools: Vec::new(),
+                    headers: std::collections::HashMap::new(),
                 },
             );
             save_mcp_config(&config_path, &cfg)?;
@@ -3536,6 +3620,8 @@ fn run_sandbox_command(args: SandboxArgs) -> Result<()> {
         .current_dir(&exec_env.cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Sanitize child environment: drop parent secrets, keep PATH/HOME/TERM/etc.
+    crate::child_env::apply_to_command(&mut cmd, std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>());
     for (key, value) in &exec_env.env {
         cmd.env(key, value);
     }
@@ -5103,6 +5189,7 @@ mod doctor_mcp_tests {
             required: false,
             enabled_tools: Vec::new(),
             disabled_tools: Vec::new(),
+            headers: std::collections::HashMap::new(),
         }
     }
 
@@ -5449,7 +5536,10 @@ mod setup_helper_tests {
         let sources = [
             include_str!("config.rs"),
             include_str!("logging.rs"),
+            // Workspace-relative paths — not available in single-crate builds.
+            #[cfg(feature = "workspace-sources")]
             include_str!("../../config/src/lib.rs"),
+            #[cfg(feature = "workspace-sources")]
             include_str!("../../cli/src/main.rs"),
         ]
         .join("\n");

@@ -229,6 +229,8 @@ pub enum MessageId {
     CmdEditDescription,
     CmdExitDescription,
     CmdExportDescription,
+    CmdChangeDescription,
+    CmdFeedbackDescription,
     CmdHelpDescription,
     CmdHomeDescription,
     CmdHooksDescription,
@@ -260,6 +262,7 @@ pub enum MessageId {
     CmdSkillDescription,
     CmdSkillsDescription,
     CmdStashDescription,
+    CmdStatusDescription,
     CmdStatuslineDescription,
     CmdSubagentsDescription,
     CmdSwarmDescription,
@@ -607,6 +610,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::CmdEditDescription,
     MessageId::CmdExitDescription,
     MessageId::CmdExportDescription,
+    MessageId::CmdFeedbackDescription,
     MessageId::CmdHelpDescription,
     MessageId::CmdHomeDescription,
     MessageId::CmdHooksDescription,
@@ -636,6 +640,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::CmdSkillDescription,
     MessageId::CmdSkillsDescription,
     MessageId::CmdStashDescription,
+    MessageId::CmdStatusDescription,
     MessageId::CmdStatuslineDescription,
     MessageId::CmdSubagentsDescription,
     MessageId::CmdSwarmDescription,
@@ -1098,6 +1103,8 @@ fn english(id: MessageId) -> &'static str {
         MessageId::CmdEditDescription => "Revise and resubmit the last message",
         MessageId::CmdExitDescription => "Exit the application",
         MessageId::CmdExportDescription => "Export conversation to markdown",
+        MessageId::CmdFeedbackDescription => "Report a bug, request a feature, or review the security policy",
+        MessageId::CmdChangeDescription => "Show the latest changelog",
         MessageId::CmdHelpDescription => "Show help information",
         MessageId::CmdHomeDescription => "Show home dashboard with stats and quick actions",
         MessageId::CmdHooksDescription => "List configured lifecycle hooks (read-only)",
@@ -1147,6 +1154,7 @@ fn english(id: MessageId) -> &'static str {
         MessageId::CmdStashDescription => {
             "Park or restore a composer draft (Ctrl+S to push, /stash list/pop)"
         }
+        MessageId::CmdStatusDescription => "Show runtime status: session, model, tokens, sub-agents",
         MessageId::CmdStatuslineDescription => "Configure which items appear in the footer",
         MessageId::CmdSubagentsDescription => "List sub-agent status",
         MessageId::CmdSwarmDescription => {
@@ -1692,6 +1700,8 @@ fn japanese(id: MessageId) -> Option<&'static str> {
         MessageId::CmdEditDescription => "最後のメッセージを編集して再送信",
         MessageId::CmdExitDescription => "アプリを終了",
         MessageId::CmdExportDescription => "会話を Markdown にエクスポート",
+        MessageId::CmdFeedbackDescription => "バグ報告、機能リクエスト、またはセキュリティポリシーの確認",
+        MessageId::CmdChangeDescription => "最新の変更履歴を表示",
         MessageId::CmdHelpDescription => "ヘルプを表示",
         MessageId::CmdHomeDescription => "統計とクイックアクション付きのホームダッシュボードを表示",
         MessageId::CmdHooksDescription => {
@@ -1741,6 +1751,7 @@ fn japanese(id: MessageId) -> Option<&'static str> {
         MessageId::CmdStashDescription => {
             "コンポーザーの下書きを退避／復元（Ctrl+S で退避、/stash list|pop）"
         }
+        MessageId::CmdStatusDescription => "実行時ステータスを表示：セッション、モデル、トークン、サブエージェント",
         MessageId::CmdStatuslineDescription => "フッターに表示する項目を設定",
         MessageId::CmdSubagentsDescription => "サブエージェントの状態を一覧表示",
         MessageId::CmdSwarmDescription => {
@@ -1964,6 +1975,8 @@ fn chinese_simplified(id: MessageId) -> Option<&'static str> {
         MessageId::CmdEditDescription => "修改并重新提交最后一条消息",
         MessageId::CmdExitDescription => "退出应用",
         MessageId::CmdExportDescription => "将对话导出为 Markdown",
+        MessageId::CmdFeedbackDescription => "报告问题、请求功能或查看安全策略",
+        MessageId::CmdChangeDescription => "显示最新更新日志",
         MessageId::CmdHelpDescription => "显示帮助信息",
         MessageId::CmdHomeDescription => "显示主页面板，含统计与快捷操作",
         MessageId::CmdHooksDescription => "列出已配置的生命周期钩子（只读）",
@@ -2003,6 +2016,7 @@ fn chinese_simplified(id: MessageId) -> Option<&'static str> {
         MessageId::CmdSkillDescription => "激活技能，或安装/更新/卸载/信任社区技能",
         MessageId::CmdSkillsDescription => "列出本地技能（或使用 --remote 浏览精选注册表）",
         MessageId::CmdStashDescription => "暂存或恢复输入草稿（Ctrl+S 暂存，/stash list|pop）",
+        MessageId::CmdStatusDescription => "显示运行时状态：会话、模型、令牌、子代理",
         MessageId::CmdStatuslineDescription => "配置底栏要显示哪些条目",
         MessageId::CmdSubagentsDescription => "列出子代理状态",
         MessageId::CmdSwarmDescription => {
@@ -2527,6 +2541,8 @@ fn portuguese_brazil(id: MessageId) -> Option<&'static str> {
         MessageId::CmdEditDescription => "Revisar e reenviar a última mensagem",
         MessageId::CmdExitDescription => "Sair do aplicativo",
         MessageId::CmdExportDescription => "Exportar a conversa para markdown",
+        MessageId::CmdFeedbackDescription => "Reportar um bug, solicitar um recurso ou revisar a política de segurança",
+        MessageId::CmdChangeDescription => "Mostrar o changelog mais recente",
         MessageId::CmdHelpDescription => "Exibir informações de ajuda",
         MessageId::CmdHomeDescription => "Exibir o painel inicial com estatísticas e ações rápidas",
         MessageId::CmdHooksDescription => {
@@ -2586,6 +2602,7 @@ fn portuguese_brazil(id: MessageId) -> Option<&'static str> {
         MessageId::CmdStashDescription => {
             "Estacionar ou restaurar rascunho do compositor (Ctrl+S estaciona, /stash list|pop)"
         }
+        MessageId::CmdStatusDescription => "Exibir status de execução: sessão, modelo, tokens, sub-agentes",
         MessageId::CmdStatuslineDescription => "Configurar quais itens aparecem no rodapé",
         MessageId::CmdSubagentsDescription => "Listar o status dos sub-agentes",
         MessageId::CmdSwarmDescription => {

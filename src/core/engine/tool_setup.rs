@@ -47,8 +47,10 @@ impl Engine {
                 .with_git_history_tools()
                 .with_diagnostics_tool()
                 .with_skill_tools()
+                .with_pandoc_convert_tool()
                 .with_validation_tools()
                 .with_runtime_task_tools()
+                .with_notify_tool()
                 .with_todo_tool(todo_list)
                 .with_plan_tool(plan_state)
         } else {
@@ -82,6 +84,20 @@ impl Engine {
         // fail; surfacing it would just waste catalog slots.
         if self.config.memory_enabled {
             builder = builder.with_remember_tool();
+        }
+
+        // Register `image_ocr` only when tesseract is available on $PATH.
+        if crate::dependencies::resolve_tesseract().found {
+            builder = builder.with_tool(std::sync::Arc::new(
+                crate::tools::image_ocr::ImageOcrTool,
+            ));
+        }
+
+        // Register `js_execution` only when Node.js is available on $PATH.
+        // When missing the tool is not registered so the model never sees it
+        // (P2-14 from v0.8.32).
+        if crate::dependencies::resolve_node().found {
+            builder = builder.with_js_execution_tool();
         }
 
         builder

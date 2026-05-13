@@ -499,6 +499,17 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(RunTestsTool))
     }
 
+    /// Include the `pandoc_convert` tool, gated on pandoc being available.
+    #[must_use]
+    pub fn with_pandoc_convert_tool(self) -> Self {
+        if crate::dependencies::resolve_pandoc().found {
+            use super::pandoc_convert::PandocConvertTool;
+            self.with_tool(Arc::new(PandocConvertTool))
+        } else {
+            self
+        }
+    }
+
     /// Include structured data validation tool (`validate_data`).
     #[must_use]
     pub fn with_validation_tools(self) -> Self {
@@ -636,6 +647,13 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(NoteTool))
     }
 
+    /// Include the `notify` tool — fires OSC 9 / BEL desktop notifications.
+    #[must_use]
+    pub fn with_notify_tool(self) -> Self {
+        use super::notify::NotifyTool;
+        self.with_tool(Arc::new(NotifyTool))
+    }
+
     /// Include the FIM (Fill-in-the-Middle) edit tool.
     #[must_use]
     pub fn with_fim_tool(self, client: Option<DeepSeekClient>, model: String) -> Self {
@@ -651,6 +669,17 @@ impl ToolRegistryBuilder {
     pub fn with_remember_tool(self) -> Self {
         use super::remember::RememberTool;
         self.with_tool(Arc::new(RememberTool))
+    }
+
+    /// Include the JavaScript execution tool (`js_execution`).
+    ///
+    /// Only register when Node.js is available in PATH; without it the
+    /// tool would always fail. Callers should gate on
+    /// `crate::dependencies::resolve_node().found` before calling this.
+    #[must_use]
+    pub fn with_js_execution_tool(self) -> Self {
+        use super::js_execution::JsExecutionTool;
+        self.with_tool(Arc::new(JsExecutionTool))
     }
 
     /// Include MCP tools from a connected pool as first-class registry
@@ -687,6 +716,7 @@ impl ToolRegistryBuilder {
         let builder = self
             .with_file_tools()
             .with_note_tool()
+            .with_notify_tool()
             .with_search_tools()
             .with_web_tools()
             .with_user_input_tool()
@@ -698,6 +728,7 @@ impl ToolRegistryBuilder {
             .with_project_tools()
             .with_skill_tools()
             .with_test_runner_tool()
+            .with_pandoc_convert_tool()
             .with_validation_tools()
             .with_tool_result_retrieval_tool()
             .with_runtime_task_tools()

@@ -55,6 +55,12 @@ impl Workspace {
     /// Two-pass resolution: workspace, then cwd, then fuzzy fallback.
     pub fn resolve(&self, raw_path: &str) -> Result<PathBuf, PathBuf> {
         let path = expand_mention_home(raw_path);
+
+        // Reject paths with .. components before any resolution (P0-3)
+        if path.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err(path);
+        }
+
         if path.is_absolute() {
             if path.exists() {
                 return Ok(path);

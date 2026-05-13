@@ -444,6 +444,7 @@ fn build_list_lines(
             Style::default()
                 .fg(palette::SELECTION_TEXT)
                 .bg(palette::SELECTION_BG)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(palette::TEXT_PRIMARY)
         };

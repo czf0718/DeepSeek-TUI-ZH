@@ -17,6 +17,31 @@ use std::time::Duration;
 
 const DUCKDUCKGO_HOST: &str = "html.duckduckgo.com";
 const BING_HOST: &str = "www.bing.com";
+const TAVILY_HOST: &str = "api.tavily.com";
+const BOCHA_HOST: &str = "api.bochaai.com";
+
+/// Which search backend to use. Read from `DEEPSEEK_SEARCH_PROVIDER` env var
+/// at tool-creation time; falls back to DuckDuckGo on unset or unrecognized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchProvider {
+    DuckDuckGo,
+    Tavily,
+    Bocha,
+}
+
+fn resolve_search_provider() -> SearchProvider {
+    match std::env::var("DEEPSEEK_SEARCH_PROVIDER")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("tavily") => SearchProvider::Tavily,
+        Some("bocha") => SearchProvider::Bocha,
+        _ => SearchProvider::DuckDuckGo,
+    }
+}
 
 /// Returns `Ok(())` if the policy allows the call, or a `ToolError` otherwise.
 /// Falls through silently when no policy is attached (back-compat).
@@ -172,11 +197,25 @@ impl ToolSpec for WebSearchTool {
         let max_results = max_results.clamp(1, MAX_RESULTS);
         let timeout_ms = optional_u64(&input, "timeout_ms", DEFAULT_TIMEOUT_MS).min(60_000);
 
+        // Route to configured search provider.
+        let provider = resolve_search_provider();
+        let decider = context.network_policy.as_ref();
+        match provider {
+            SearchProvider::Tavily => {
+                check_policy(decider, TAVILY_HOST)?;
+                return run_tavily_search(&query, max_results, timeout_ms).await;
+            }
+            SearchProvider::Bocha => {
+                check_policy(decider, BOCHA_HOST)?;
+                return run_bocha_search(&query, max_results, timeout_ms).await;
+            }
+            SearchProvider::DuckDuckGo => {}
+        }
+
         // Per-domain network policy gate (#135). The "host" for web search is
         // the upstream search engine domain — DuckDuckGo first, Bing on
         // fallback. We gate DuckDuckGo here; Bing is gated separately inside
         // `run_bing_search` so a deny on one engine doesn't block the other.
-        let decider = context.network_policy.as_ref();
         check_policy(decider, DUCKDUCKGO_HOST)?;
 
         let client = reqwest::Client::builder()
@@ -314,6 +353,184 @@ fn search_query_items(input: &Value) -> impl Iterator<Item = &Value> {
         .and_then(Value::as_array)
         .into_iter()
         .flat_map(|items| items.iter())
+}
+
+/// Search via Tavily AI-search API. Requires `DEEPSEEK_SEARCH_API_KEY` env
+/// var (or the `TAVILY_API_KEY` alias).
+async fn run_tavily_search(
+    query: &str,
+    max_results: usize,
+    timeout_ms: u64,
+) -> Result<ToolResult, ToolError> {
+    let api_key = std::env::var("DEEPSEEK_SEARCH_API_KEY")
+        .or_else(|_| std::env::var("TAVILY_API_KEY"))
+        .map_err(|_| {
+            ToolError::permission_denied(
+                "Tavily search requires DEEPSEEK_SEARCH_API_KEY (or TAVILY_API_KEY) env var"
+                    .to_string(),
+            )
+        })?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|e| ToolError::execution_failed(format!("Failed to build HTTP client: {e}")))?;
+
+    let body = json!({
+        "query": query,
+        "max_results": max_results.min(10),
+        "search_depth": "basic",
+    });
+
+    let resp = client
+        .post("https://api.tavily.com/search")
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("Tavily search request failed: {e}")))?;
+
+    let status = resp.status();
+    let body_text = resp.text().await.map_err(|e| {
+        ToolError::execution_failed(format!("Failed to read Tavily response: {e}"))
+    })?;
+
+    if !status.is_success() {
+        return Err(ToolError::execution_failed(format!(
+            "Tavily search failed: HTTP {}: {}",
+            status.as_u16(),
+            body_text.chars().take(200).collect::<String>(),
+        )));
+    }
+
+    let parsed: Value = serde_json::from_str(&body_text).map_err(|e| {
+        ToolError::execution_failed(format!("Failed to parse Tavily response: {e}"))
+    })?;
+
+    let results: Vec<WebSearchEntry> = parsed
+        .get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(max_results)
+                .map(|item| WebSearchEntry {
+                    title: item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    url: item
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    snippet: item.get("content").and_then(Value::as_str).map(str::to_string),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let response = WebSearchResponse {
+        query: query.to_string(),
+        source: "tavily".to_string(),
+        count: results.len(),
+        message: format!("Found {} result(s)", results.len()),
+        results,
+    };
+
+    ToolResult::json(&response).map_err(|e| ToolError::execution_failed(e.to_string()))
+}
+
+/// Search via Bocha AI-search API (mainland-China-friendly). Requires
+/// `DEEPSEEK_SEARCH_API_KEY` env var (or `BOCHA_API_KEY`).
+async fn run_bocha_search(
+    query: &str,
+    max_results: usize,
+    timeout_ms: u64,
+) -> Result<ToolResult, ToolError> {
+    let api_key = std::env::var("DEEPSEEK_SEARCH_API_KEY")
+        .or_else(|_| std::env::var("BOCHA_API_KEY"))
+        .map_err(|_| {
+            ToolError::permission_denied(
+                "Bocha search requires DEEPSEEK_SEARCH_API_KEY (or BOCHA_API_KEY) env var"
+                    .to_string(),
+            )
+        })?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|e| ToolError::execution_failed(format!("Failed to build HTTP client: {e}")))?;
+
+    let body = json!({
+        "query": query,
+        "count": max_results.min(10),
+    });
+
+    let resp = client
+        .post("https://api.bochaai.com/v1/ai-search")
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("Bocha search request failed: {e}")))?;
+
+    let status = resp.status();
+    let body_text = resp.text().await.map_err(|e| {
+        ToolError::execution_failed(format!("Failed to read Bocha response: {e}"))
+    })?;
+
+    if !status.is_success() {
+        return Err(ToolError::execution_failed(format!(
+            "Bocha search failed: HTTP {}: {}",
+            status.as_u16(),
+            body_text.chars().take(200).collect::<String>(),
+        )));
+    }
+
+    let parsed: Value = serde_json::from_str(&body_text).map_err(|e| {
+        ToolError::execution_failed(format!("Failed to parse Bocha response: {e}"))
+    })?;
+
+    let results: Vec<WebSearchEntry> = parsed
+        .get("data")
+        .and_then(|data| data.get("results"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(max_results)
+                .map(|item| WebSearchEntry {
+                    title: item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    url: item
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    snippet: item
+                        .get("description")
+                        .or_else(|| item.get("summary"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let response = WebSearchResponse {
+        query: query.to_string(),
+        source: "bocha".to_string(),
+        count: results.len(),
+        message: format!("Found {} result(s)", results.len()),
+        results,
+    };
+
+    ToolResult::json(&response).map_err(|e| ToolError::execution_failed(e.to_string()))
 }
 
 async fn run_bing_search(

@@ -105,6 +105,10 @@ impl DeepSeekClient {
             request.reasoning_effort.as_deref(),
             self.api_provider,
         );
+        // vLLM speaks OpenAI protocol, not Anthropic. Replace any
+        // `thinking: {type: ...}` (which vLLM silently ignores) with
+        // `chat_template_kwargs.enable_thinking` (PR #1480).
+        fix_vllm_reasoning_effort(&mut body, self.api_provider);
 
         let url = api_url(&self.base_url, "chat/completions");
         let open_timeout = stream_open_timeout();
@@ -179,6 +183,10 @@ impl DeepSeekClient {
             request.reasoning_effort.as_deref(),
             self.api_provider,
         );
+        // vLLM speaks OpenAI protocol, not Anthropic. Replace any
+        // `thinking: {type: ...}` (which vLLM silently ignores) with
+        // `chat_template_kwargs.enable_thinking` (PR #1480).
+        fix_vllm_reasoning_effort(&mut body, self.api_provider);
 
         // Bulletproof final sanitizer: walk the wire payload and force
         // `reasoning_content` onto any assistant message that has tool_calls
@@ -933,6 +941,34 @@ fn should_replay_reasoning_content(model: &str, effort: Option<&str>) -> bool {
     }
 
     requires_reasoning_content(model)
+}
+
+/// Post-processing fix for vLLM provider: the upstream `apply_reasoning_effort`
+/// (from deepseek-tools v0.8.18) injects Anthropic-native `thinking: {type:
+/// ...}` fields that vLLM silently ignores, so `reasoning_effort = "off"`
+/// still triggers a full hidden reasoning trace (PR #1480 by @h3c-hexin).
+///
+/// vLLM is an OpenAI-protocol server — the canonical toggle is
+/// `chat_template_kwargs.enable_thinking`. This pass rewrites the body
+/// accordingly when the provider is vLLM. For non-vLLM providers it is a
+/// no-op.
+fn fix_vllm_reasoning_effort(body: &mut Value, provider: crate::config::ApiProvider) {
+    use crate::config::ApiProvider;
+    if provider != ApiProvider::Vllm {
+        return;
+    }
+    let Some(thinking) = body.get("thinking") else {
+        return;
+    };
+    let enable = match thinking.get("type").and_then(Value::as_str) {
+        Some("enabled") => true,
+        Some("disabled") => false,
+        _ => return,
+    };
+    body.as_object_mut().map(|obj| obj.remove("thinking"));
+    body["chat_template_kwargs"] = serde_json::json!({
+        "enable_thinking": enable,
+    });
 }
 
 fn has_deepseek_r_series_marker(model_lower: &str) -> bool {

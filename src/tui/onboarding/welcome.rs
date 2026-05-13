@@ -5,7 +5,10 @@ use ratatui::text::{Line, Span};
 
 use crate::palette;
 
-pub fn lines() -> Vec<Line<'static>> {
+pub fn lines_with_context(model: &str, cwd: &str) -> Vec<Line<'static>> {
+    let model = model.to_string();
+    let cwd = cwd.to_string();
+
     vec![
         Line::from(Span::styled(
             "DeepSeek TUI",
@@ -19,25 +22,29 @@ pub fn lines() -> Vec<Line<'static>> {
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "A focused terminal workspace for longer model sessions.",
+            format!("Model: {model}  (use /model to change)"),
             Style::default().fg(palette::TEXT_PRIMARY),
         )),
         Line::from(Span::styled(
-            "You'll add an API key, review trust for this directory, and then land in the chat.",
-            Style::default().fg(palette::TEXT_MUTED),
-        )),
-        Line::from(Span::styled(
-            "The main composer is multi-line, so you can write full prompts instead of squeezing everything into one line.",
+            format!("  cwd: {cwd}"),
             Style::default().fg(palette::TEXT_MUTED),
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Press Enter to continue.",
+            "A focused terminal workspace for longer model sessions.",
             Style::default().fg(palette::TEXT_PRIMARY),
         )),
         Line::from(Span::styled(
-            "Ctrl+C exits at any point.",
+            "Press Enter to continue.  Ctrl+C exits at any point.",
             Style::default().fg(palette::TEXT_MUTED),
         )),
     ]
+}
+
+pub fn lines() -> Vec<Line<'static>> {
+    let model = "deepseek-v4-pro".to_string();
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+    lines_with_context(&model, &cwd)
 }

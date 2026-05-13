@@ -151,6 +151,13 @@ pub struct McpServerConfig {
     pub enabled_tools: Vec<String>,
     #[serde(default)]
     pub disabled_tools: Vec<String>,
+    /// Custom HTTP headers sent on every Streamable HTTP request to this
+    /// server. Mirrors the `headers` field that Claude Code, Codex, and
+    /// OpenCode accept in their MCP config. Empty keys, framing overrides
+    /// (`Accept`, `Content-Type`), and values containing CR/LF are filtered
+    /// out before sending. Stdio servers ignore this field.
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
 }
 
 fn default_enabled() -> bool {
@@ -354,11 +361,48 @@ impl Drop for StdioTransport {
     }
 }
 
+/// Apply MCP custom headers to a reqwest client, filtering out invalid
+/// entries. Skips empty keys, framing overrides (`accept`, `content-type`,
+/// case-insensitive), and values containing CR or LF (response-splitting
+/// defense). Returns the original client unchanged when `extra_headers` is
+/// `None` or empty.
+/// Filter MCP custom headers for validity. Returns a `HeaderMap` with
+/// only the safe entries; empty keys, framing overrides, and CR/LF are
+/// silently dropped.
+fn build_mcp_header_map(headers: Option<&HashMap<String, String>>) -> reqwest::header::HeaderMap {
+    let Some(headers) = headers else {
+        return reqwest::header::HeaderMap::new();
+    };
+    let mut header_map = reqwest::header::HeaderMap::new();
+    for (key, value) in headers {
+        let key_trimmed = key.trim();
+        let value_trimmed = value.trim();
+        if key_trimmed.is_empty() || value_trimmed.is_empty() {
+            continue;
+        }
+        let key_lower = key_trimmed.to_ascii_lowercase();
+        if key_lower == "accept" || key_lower == "content-type" {
+            continue;
+        }
+        if value_trimmed.contains('\r') || value_trimmed.contains('\n') {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            reqwest::header::HeaderName::from_bytes(key_trimmed.as_bytes()),
+            reqwest::header::HeaderValue::from_str(value_trimmed),
+        ) {
+            header_map.insert(name, val);
+        }
+    }
+    header_map
+}
+
 pub struct SseTransport {
     client: reqwest::Client,
     base_url: String,
     endpoint_url: Option<String>,
     receiver: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    mcp_headers: reqwest::header::HeaderMap,
 }
 
 impl SseTransport {
@@ -366,7 +410,9 @@ impl SseTransport {
         client: reqwest::Client,
         url: String,
         cancel_token: tokio_util::sync::CancellationToken,
+        extra_headers: Option<&HashMap<String, String>>,
     ) -> Result<Self> {
+        let mcp_headers = build_mcp_header_map(extra_headers);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let client_clone = client.clone();
         let url_clone = url.clone();
@@ -407,6 +453,7 @@ impl SseTransport {
             base_url: url,
             endpoint_url: None,
             receiver: rx,
+            mcp_headers,
         })
     }
 
@@ -500,7 +547,11 @@ impl McpTransport for SseTransport {
             .endpoint_url
             .as_ref()
             .context("SSE endpoint not yet discovered")?;
-        let response = self.client.post(endpoint).json(&msg).send().await?;
+        let mut req = self.client.post(endpoint).json(&msg);
+        for (name, value) in &self.mcp_headers {
+            req = req.header(name, value);
+        }
+        let response = req.send().await?;
         if !response.status().is_success() {
             anyhow::bail!("Failed to send message via SSE POST: {}", response.status());
         }
@@ -583,7 +634,15 @@ impl McpConnection {
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(connect_timeout_secs))
                 .build()?;
-            Box::new(SseTransport::connect(client, url.clone(), cancel_token.clone()).await?)
+            Box::new(
+                SseTransport::connect(
+                    client,
+                    url.clone(),
+                    cancel_token.clone(),
+                    Some(&config.headers),
+                )
+                .await?,
+            )
         } else if let Some(command) = &config.command {
             let mut cmd = tokio::process::Command::new(command);
             cmd.args(&config.args)
@@ -592,9 +651,13 @@ impl McpConnection {
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true);
 
-            for (key, value) in &config.env {
-                cmd.env(key, value);
-            }
+            // Use sanitized MCP environment instead of inheriting parent env.
+            // Preserves Node/Python/Ruby/Java/proxy bootstrap vars but drops
+            // secret-bearing vars (AWS_*, *_API_KEY, GITHUB_TOKEN, …).
+            crate::child_env::apply_to_tokio_command_mcp(
+                &mut cmd,
+                config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            );
 
             let mut child = cmd.spawn().with_context(|| {
                 let env_keys: Vec<&str> = config.env.keys().map(String::as_str).collect();
@@ -1582,6 +1645,7 @@ fn mcp_template_json() -> Result<String> {
             required: false,
             enabled_tools: Vec::new(),
             disabled_tools: Vec::new(),
+            headers: HashMap::new(),
         },
     );
     serde_json::to_string_pretty(&cfg).context("Failed to render MCP template JSON")
@@ -1633,6 +1697,7 @@ pub fn add_server_config(
             required: false,
             enabled_tools: Vec::new(),
             disabled_tools: Vec::new(),
+            headers: HashMap::new(),
         },
     );
     save_config(path, &cfg)
@@ -1961,6 +2026,7 @@ mod tests {
             required: false,
             enabled_tools: Vec::new(),
             disabled_tools: Vec::new(),
+            headers: HashMap::new(),
         };
 
         assert_eq!(server_with_override.effective_connect_timeout(&global), 20);

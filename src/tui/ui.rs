@@ -5248,6 +5248,7 @@ fn render(f: &mut Frame, app: &mut App) {
             crate::config::ApiProvider::DeepseekCN => None,
             crate::config::ApiProvider::NvidiaNim => Some("NIM"),
             crate::config::ApiProvider::Openai => Some("OpenAI"),
+            crate::config::ApiProvider::Atlascloud => Some("AtlasCloud"),
             crate::config::ApiProvider::Openrouter => Some("OR"),
             crate::config::ApiProvider::Novita => Some("Novita"),
             crate::config::ApiProvider::Fireworks => Some("Fireworks"),
@@ -5361,7 +5362,7 @@ fn render(f: &mut Frame, app: &mut App) {
     // Toast stack overlay (#439): when multiple status toasts are queued,
     // surface the older ones as a 1-2 line strip above the footer so a
     // burst of events isn't collapsed to a single visible message.
-    render_toast_stack_overlay(f, size, chunks[4], app);
+    render_toast_stack_overlay(f, size, chunks[3], chunks[4], app);
 
     if !app.view_stack.is_empty() {
         // The live transcript overlay snapshots the app's history + active
@@ -5890,6 +5891,7 @@ async fn apply_provider_picker_api_key(
             }
             ApiProvider::NvidiaNim => &mut providers.nvidia_nim,
             ApiProvider::Openai => &mut providers.openai,
+            ApiProvider::Atlascloud => &mut providers.atlascloud,
             ApiProvider::Openrouter => &mut providers.openrouter,
             ApiProvider::Novita => &mut providers.novita,
             ApiProvider::Fireworks => &mut providers.fireworks,
@@ -6259,7 +6261,7 @@ const TOAST_STACK_MAX_VISIBLE: usize = 3;
 /// toast continues to render in the footer line itself; this strip is for
 /// the older entries the user would otherwise miss when statuses arrive in
 /// bursts.
-fn render_toast_stack_overlay(f: &mut Frame, full_area: Rect, footer_area: Rect, app: &mut App) {
+fn render_toast_stack_overlay(f: &mut Frame, full_area: Rect, composer_area: Rect, footer_area: Rect, app: &mut App) {
     let toasts = app.active_status_toasts(TOAST_STACK_MAX_VISIBLE);
     if toasts.len() < 2 || footer_area.y == 0 {
         return;
@@ -6267,7 +6269,11 @@ fn render_toast_stack_overlay(f: &mut Frame, full_area: Rect, footer_area: Rect,
     // Drop the most recent (rendered inline by the footer), keep the rest.
     let extra = toasts.len() - 1;
     let stack_height = extra.min(TOAST_STACK_MAX_VISIBLE - 1) as u16;
-    let max_above = footer_area.y.min(full_area.height);
+    // Clamp max_above to the gap between composer and footer so the
+    // toast stack never renders on top of the user's typed text.
+    let composer_bottom = composer_area.y.saturating_add(composer_area.height);
+    let gap_above_footer = footer_area.y.saturating_sub(composer_bottom);
+    let max_above = gap_above_footer.min(footer_area.y).min(full_area.height);
     if stack_height == 0 || max_above == 0 {
         return;
     }

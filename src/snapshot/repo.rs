@@ -147,6 +147,33 @@ impl SnapshotRepo {
 
         let needs_init = !git_dir.exists();
         if needs_init {
+            // Estimate workspace size before firing `git init` + `git add -A`.
+            // On large workspaces (hundreds of GB of models, datasets, Docker
+            // layers) the initial add can hang the TUI for minutes or hours.
+            // Default cap: 2 GB. Set `max_workspace_gb = 0` or
+            // `DEEPSEEK_SNAPSHOT_MAX_GB=0` to disable.
+            let max_gb: u64 = std::env::var("DEEPSEEK_SNAPSHOT_MAX_GB")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2);
+            if max_gb > 0 {
+                if let Ok(est) = estimate_workspace_size_gb(&work_tree) {
+                    if est > max_gb {
+                        tracing::warn!(
+                            "Snapshot disabled: workspace ~{est} GB exceeds {max_gb} GB cap \
+                             (set `max_workspace_gb = {est}` or higher in config, \
+                              or `DEEPSEEK_SNAPSHOT_MAX_GB=0` to disable the cap). \
+                              Workspace: {}",
+                            work_tree.display()
+                        );
+                        // Return a no-op repo — snapshots will be skipped.
+                        return Ok(Self {
+                            git_dir: git_dir.clone(),
+                            work_tree,
+                        });
+                    }
+                }
+            }
             let parent = git_dir.parent().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "snapshot dir has no parent")
             })?;
@@ -554,6 +581,44 @@ fn run_git(git_dir: &Path, work_tree: &Path, args: &[&str]) -> io::Result<Output
         .arg(work_tree)
         .args(args)
         .output()
+}
+
+/// Estimate the total size of a workspace directory in GiB, walking only
+/// the top-level entries and early-exiting past 200k entries. Returns an
+/// error if the walk fails (e.g., permission denied).
+fn estimate_workspace_size_gb(root: &Path) -> io::Result<u64> {
+    use std::fs;
+    let mut total: u64 = 0;
+    let mut entries: u32 = 0;
+    const MAX_ENTRIES: u32 = 200_000;
+    fn walk(dir: &Path, total: &mut u64, entries: &mut u32) -> io::Result<()> {
+        let read = match fs::read_dir(dir) {
+            Ok(r) => r,
+            Err(_) => return Ok(()),
+        };
+        for entry in read {
+            *entries = entries.saturating_add(1);
+            if *entries > MAX_ENTRIES {
+                return Ok(());
+            }
+            let entry = match entry {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_file() {
+                *total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                walk(&entry.path(), total, entries)?;
+            }
+        }
+        Ok(())
+    }
+    walk(root, &mut total, &mut entries)?;
+    Ok(total / (1024 * 1024 * 1024))
 }
 
 fn io_other(msg: impl Into<String>) -> io::Error {
