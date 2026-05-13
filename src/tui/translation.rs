@@ -6,15 +6,18 @@
 //! instruction; this module is the fallback for model output that leaks
 //! English despite the instruction.
 
+#[allow(dead_code)]
 /// Heuristic threshold: if more than this fraction of alphabetic characters
 /// are Latin (A-Z / a-z), the text is considered English.
 const ENGLISH_LATIN_RATIO_THRESHOLD: f64 = 0.6;
 
 /// Minimum number of alphabetic characters required before applying the
 /// heuristic — avoids false positives on short mixed-language strings.
+#[allow(dead_code)]
 const MIN_ALPHA_CHARS_FOR_DETECTION: usize = 10;
 
 /// How many Latin-letter "information units" each CJK character is worth.
+#[allow(dead_code)]
 const CJK_CHAR_WEIGHT: usize = 3;
 
 /// Detect if text content is predominantly English and should be translated.

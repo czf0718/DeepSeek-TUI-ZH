@@ -7,7 +7,7 @@
 //! optionally `api_key` / `base_url`.
 
 use std::fs;
-use std::path::Path;
+
 
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,

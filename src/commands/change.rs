@@ -21,6 +21,7 @@ pub fn change(_app: &mut App) -> CommandResult {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::localization::Locale;
     use crate::tui::app::{App, TuiOptions};
 
     fn make_app(tmpdir: &tempfile::TempDir) -> App {
