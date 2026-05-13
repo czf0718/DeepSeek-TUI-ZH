@@ -1,2 +1,26 @@
+# Build artifacts
 /target/
-**/*.rs.bk
+.cargo-ok
+.cargo_vcs_info.json
+
+# Session data (contains conversation history)
+session_*.json
+
+# DeepSeek runtime data
+.deepseek/
+
+# Original Cargo.toml from package extraction
+Cargo.toml.orig
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test fixtures with potentially sensitive data
+tests/fixtures/
